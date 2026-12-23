@@ -1,0 +1,371 @@
+[project]
+name = "lumora-backend"
+# Matches the v2.0.0 release tag and ``app.__version__``, which the
+# OpenAPI document reports (tests/test_app_version.py keeps them equal).
+version = "2.0.0"
+description = "Lumora — FastAPI backend for the e-learning platform"
+requires-python = ">=3.13"
+license = { text = "MIT" }
+authors = [{ name = "Lumora Maintainers" }]
+readme = "README.md"
+
+dependencies = [
+  "fastapi>=0.115.6",
+  "uvicorn[standard]>=0.34",
+  "pydantic>=2.10",
+  "pydantic-settings>=2.7",
+  "sqlalchemy[asyncio]>=2.0.36",
+  "asyncpg>=0.30",
+  "psycopg[binary]>=3.2",
+  # pgvector SQLAlchemy adapter — the Python side of the ``vector``
+  # column used by ``lesson_chunks`` (Phase E0). The Postgres-side
+  # extension is enabled by migration ``0017_pgvector_extension`` and
+  # requires the ``pgvector/pgvector:pg17`` image (or any build that
+  # bundles the extension) — bare ``postgres:17-alpine`` will not work.
+  "pgvector>=0.3",
+  "alembic>=1.14",
+  "passlib[argon2]>=1.7.4",
+  "argon2-cffi>=23.1",
+  "pyjwt[crypto]>=2.10",
+  "python-multipart>=0.0.18",
+  "email-validator>=2.2",
+  "httpx>=0.28",
+  "redis>=5.2",
+  "celery[redis]>=5.4",
+  "boto3>=1.35",
+  "botocore>=1.35",
+  "structlog>=24.4",
+  "orjson>=3.10",
+  "slowapi>=0.1.9",
+  "prometheus-client>=0.21",
+  "opentelemetry-api>=1.29",
+  "opentelemetry-sdk>=1.29",
+  "opentelemetry-instrumentation-fastapi>=0.50b0",
+  "opentelemetry-instrumentation-sqlalchemy>=0.50b0",
+  "opentelemetry-instrumentation-redis>=0.50b0",
+  "opentelemetry-exporter-otlp>=1.29",
+  "sentry-sdk[fastapi]>=2.19",
+  "python-slugify>=8.0",
+  "nanoid>=2.0.0",
+  "reportlab>=4.2",
+  # Open Badges 3.0 / W3C VC issuance (rebuild Phase E5):
+  # cryptography ships Ed25519 in pure-Rust primitives; pyld is the
+  # reference JSON-LD library — we keep it on hand for future
+  # URDNA2015 canonicalization once we move to a did:web issuer.
+  # Today's signing path uses JCS (RFC 8785-style deterministic
+  # JSON) over the credential, which is enough for OB3 §8.2
+  # "EdDSA over JCS" and avoids the C-extension dance.
+  "cryptography>=42",
+  "pyld>=2.0",
+  # Free Spaced Repetition Scheduler v6 (rebuild Phase E4).
+  # Pure-Python implementation of the FSRS-6 algorithm — drives
+  # the per-(user, lesson) review queue at /me/reviews. Replaces
+  # SM-2 across the modern Anki / Mochi / RemNote ecosystem.
+  "fsrs>=5.0",
+  # LLM client SDKs (rebuild Phase E1 — course-scoped RAG tutor).
+  # The tutor service talks to one ``LLMProvider`` abstraction;
+  # these are the concrete provider deps. Both are optional at
+  # runtime — the ``noop`` provider has no external dependency
+  # and is what tests exercise — but we list them in the base
+  # install so a fresh ``pip install`` of the API container is
+  # ready for either provider without an extras dance.
+  "anthropic>=0.40",
+  "openai>=1.50",
+  # OpenLLMetry — Phase H7. Auto-instruments the Anthropic + OpenAI
+  # clients so every LLM call emits an OTel span with prompt /
+  # response / tokens / model attributes. Gated at runtime behind
+  # ``OBSERVABILITY_ENABLED=true`` (see ``app.core.otel``) so test
+  # runs without an OTLP collector skip the init cleanly.
+  "traceloop-sdk>=0.40",
+  # Multi-modal content ingest (rebuild Phase E3 — paste a URL, get a
+  # draft course). ``youtube-transcript-api`` scrapes YouTube's
+  # public transcript feed (no API key needed). ``notion-client``
+  # is the official Notion SDK and requires ``NOTION_TOKEN`` to be
+  # set; without it the Notion path raises a clean 422 rather than
+  # falling back to fragile HTML scraping. The Google Docs path
+  # uses plain ``httpx`` against ``/export?format=txt`` and needs
+  # no extra dep.
+  "youtube-transcript-api>=0.6",
+  "notion-client>=2.2",
+  # MCP — Lumen v2 Phase I1. Lumen exposes its surface as MCP tools
+  # over stdio (Claude Desktop) and streamable-HTTP (Claude Code's
+  # ``claude mcp add`` flow). The ``mcp`` Python SDK ships both
+  # transports + the JSON-schema introspection for tool registration.
+  # Pinned to >=1.5 — earlier releases renamed the FastMCP module
+  # path more than once during 2025.
+  "mcp>=1.5",
+  "typer>=0.15",
+  "rich>=13.9",
+  # Multi-agent tutor sub-agents (Phase I2):
+  # * ``tavily-python`` drives the ``web_searcher`` sub-agent. The
+  #   free tier (1000 searches/month) is the right cost shape for a
+  #   tutor surface; operators set ``TAVILY_API_KEY`` to enable it.
+  #   Missing key → graceful no-op (the sub-agent returns an empty
+  #   ``WebSearchResult`` with a clear note). See
+  #   ``docs/agentic-tutor.md``.
+  # * ``RestrictedPython`` drives the ``code_runner`` sub-agent. Zope's
+  #   long-standing AST-rewriting sandbox; we strip ``__import__``,
+  #   ``open``, ``exec``, ``eval``, and gate module access to ``math``
+  #   + ``statistics``. Phase J will replace this with Pyodide-in-WASM
+  #   for full learner-code execution; today's scope is "let the
+  #   tutor demonstrate stdlib behaviour safely". See the docstring
+  #   in ``app/services/tutor_subagents/code_runner.py``.
+  "tavily-python>=0.3",
+  "RestrictedPython>=7.0",
+]
+
+[dependency-groups]
+dev = [
+  "pytest>=8.3",
+  "pytest-asyncio>=0.24",
+  "pytest-cov>=6.0",
+  "pytest-httpx>=0.34",
+  # pytest-xdist — process-level test parallelism. With 608 tests on a
+  # session-scoped asyncio loop the serial wall time is ~40min (see
+  # CI run 26421524850 which sat at the Pytest step for 34min before
+  # manual cancel). xdist gives us N worker processes; each one runs
+  # its own session-scoped loop and gets its own UUID-suffixed test DB
+  # via the `_engine` fixture, so there's zero cross-worker DB
+  # collision. `--dist=loadfile` (set in `addopts` below) pins all
+  # tests in one file to one worker — that matters for the rare
+  # within-file ordering assumptions (e.g. test_slug_*.py creating
+  # pre-seeded slugs that a later test in the same file expects to
+  # collide against).
+  "pytest-xdist>=3.6",
+  # pytest-timeout — per-test wall-clock cap. If a single test hangs
+  # (asyncio deadlock, runaway httpx retry, postgres lock contention)
+  # it fails loud at 60s rather than dragging the whole suite to the
+  # 25min job timeout. Caught the original hang the *next* time the
+  # bug recurs in <2min instead of <34min.
+  "pytest-timeout>=2.3",
+  "anyio>=4.6",
+  "ruff>=0.8.3",
+  "mypy>=1.13",
+  "types-redis>=4.6",
+  "types-passlib>=1.7",
+  "factory-boy>=3.3",
+  "freezegun>=1.5",
+  "respx>=0.22",
+  "faker>=33.1",
+]
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["app"]
+
+# ---------------- ruff ----------------
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = ["alembic/versions"]
+
+[tool.ruff.lint]
+select = [
+  "E", "F", "W",      # pyflakes / pycodestyle
+  "I",                # isort
+  "B",                # bugbear
+  "UP",               # pyupgrade
+  "ASYNC",            # async lints
+  "S",                # bandit
+  "C4", "T20",        # comprehensions / no prints
+  "SIM",              # simplify
+  "RUF",
+]
+ignore = [
+  "E501",             # handled by formatter
+  "B008",             # FastAPI Depends pattern
+  "S101",             # assert ok in tests
+  # The RUF00{1,2,3} family flags Unicode characters that look like
+  # ASCII (× vs x, – vs -, … vs ...). They surface in human-readable
+  # strings, docstrings, and comments where the typographic glyph is
+  # the intended one (e.g. "240ms × 4 retries" reading as a
+  # multiplication sign, not a literal lowercase x). Disable globally
+  # — the rule's false-positive rate on prose comments is too high
+  # for the (real but rare) signal it provides on user-facing strings.
+  "RUF001", "RUF002", "RUF003",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests own their fakery: blind-Exception assertions are the standard
+# idiom for "this *should* raise", `password` literals are seed data,
+# hashlib.sha1 is tested against HIBP's actual API contract, and the
+# E402 in test_learner_traces_service.py is the intentional `from
+# __future__ import annotations` + late env-var setup pattern.
+"tests/**/*.py" = ["S105", "S106", "S107", "S311", "S324", "ASYNC", "B017", "E402", "E741"]
+# CLI tools default to test-friendly values for dev convenience; the
+# T201 stays so production `print()` calls aren't silently introduced
+# but the seed-password default at app/cli.py:47 is fine.
+"app/cli.py" = ["T201", "S107"]
+# Seed files inject canonical demo credentials — the docs publish
+# them, so flagging them as "hardcoded passwords" is noise.
+"app/seeds/**/*.py" = ["S105", "S106"]
+# `S105 token_type=Bearer` flags a Literal type tag that OAuth2 §5.1
+# requires verbatim, not a credential.
+"app/schemas/auth.py" = ["S105"]
+# `S104 0.0.0.0` in the uvicorn dev-server invocation is the
+# documented container bind address; the prod target binds via
+# HOSTNAME env in the Dockerfile.
+"app/main.py" = ["S104"]
+# HIBP's range-search API contract is SHA-1 (the whole point of the
+# k-anonymity scheme; bcrypt etc. aren't options). `S324 sha1`
+# misreads a protocol requirement as a crypto-strength choice.
+"app/services/password_hibp.py" = ["S324"]
+# Best-effort iteration over a paginated remote that may 404
+# individual pages — silent continue is the documented behaviour
+# (admin user-list refresh shouldn't break on a single missing row).
+"app/api/v1/admin.py" = ["S112"]
+# Eval pipeline iterates over (lesson, level) tuples where `l` is
+# canonical for level in the source's own helper functions. Renaming
+# would ripple through tests and lose the alignment with the eval
+# dataset schema; the file is internal tooling, not a public API.
+"app/evals/**/*.py" = ["E741"]
+# The collapsible-if in content_ingest's chunker is kept nested for
+# readability — the inner condition only makes sense under the outer
+# guard.
+"app/services/content_ingest.py" = ["SIM102"]
+
+# ---------------- mypy ----------------
+[tool.mypy]
+python_version = "3.13"
+# strict=true would re-enable a 9-rule bundle that turned the gate
+# into a 166-error wall when CI first ran on Rewrite (most of the
+# violations are no-untyped-def on FastAPI route handlers — Depends
+# overloads and Pydantic models annotate themselves, so the bare
+# `def list_users(db: DBSession, ...)` shape is intentional). Drop
+# strict and re-enable the checks that catch real bugs: unreachable
+# code, redundant casts, and (intentionally) NOT warn-unused-ignores
+# — we have legitimate `# type: ignore[import-not-found]` markers
+# for sentence-transformers and similar conditional imports that
+# would otherwise turn red on every CI run.
+strict = false
+warn_unreachable = true
+warn_redundant_casts = true
+warn_unused_configs = true
+plugins = ["pydantic.mypy"]
+exclude = "alembic/versions"
+
+[[tool.mypy.overrides]]
+module = [
+  "passlib.*",
+  "celery.*",
+  "slowapi.*",
+  "pgvector.*",
+  "sentence_transformers.*",
+  "anthropic.*",
+  "openai.*",
+]
+ignore_missing_imports = true
+
+# ---------------- pytest ----------------
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+# pytest-asyncio 1.x changed the default fixture loop
+# scope from session to function. Our session-scoped `_engine`
+# fixture creates an asyncpg connection on the session loop; if
+# every test then runs on its own function-scoped loop, that
+# connection's bound future is "attached to a different loop"
+# and every test errors with RuntimeError. Pin back to session
+# scope to preserve the pre-1.x behaviour without rewriting
+# every fixture.
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+testpaths = ["tests"]
+# addopts is a single string fed to pytest's CLI parser. Order matters
+# only for the `-n` / `--dist` / `--timeout` triplet (xdist + timeout
+# plugins read these at collection time, before tests run).
+#
+#  -ra                          show short summary of (a)ll non-pass outcomes
+#  --strict-markers             unknown @pytest.mark.* fails — catches typos
+#  --cov=app + reports          keep the 70% coverage gate from Phase H2
+#  -n 4                         pytest-xdist: four worker processes. We
+#                               pin a number rather than ``auto`` because
+#                               each worker spins up its own postgres
+#                               database (CREATE DATABASE + CREATE
+#                               EXTENSION vector + create_all on 28
+#                               tables) during session setup. With
+#                               ``auto`` on a 12-core dev box that's 12
+#                               concurrent CREATE DATABASE statements,
+#                               which has been observed to crash workers
+#                               with ``KeyError: <WorkerController gwN>``
+#                               (postgres serializes the operations,
+#                               individual workers time out waiting). 4
+#                               matches CI's ubuntu-24.04 vCPU count and
+#                               drops the serial 30-40min suite to ~3-7
+#                               min wall time without overloading either
+#                               environment.
+#  --dist=loadfile              keep all tests in one .py file on the same
+#                               worker. Most tests are independent, but
+#                               test_slug_*.py + a few others have
+#                               within-file ordering assumptions; loadfile
+#                               keeps them honest without us having to
+#                               audit 107 files.
+#  --timeout=120 + thread method per-test hard cap. We picked 60s first,
+#                               which was fine locally (longest legit test
+#                               ~6s end-to-end) but caught a 10x slowdown
+#                               on CI's 4-vCPU runner: tests that share
+#                               the runner with pytest workers + postgres
+#                               + redis service containers compete for
+#                               CPU enough that
+#                               test_dashboard_progress_is_batched (six
+#                               seconds local) ran for 60+ seconds on CI
+#                               run 26425095009 before tripping the
+#                               timeout. 120s leaves headroom for the
+#                               legitimately-slow CI side without making
+#                               a real hang invisible.
+#                               `thread` method (vs `signal`) is required
+#                               for asyncio tests — SIGALRM interacts
+#                               badly with the asyncio loop's selector.
+#  --max-worker-restart=0       on worker crash, fail the whole run
+#                               immediately instead of spawning a
+#                               replacement. The default replacement
+#                               behaviour deadlocks under our session-
+#                               scoped event-loop + pytest-cov combo
+#                               (CI run 26425095009 sat in
+#                               "replacing crashed worker gw2" for 14
+#                               minutes before the 25min job cap fired).
+#                               Worker crashes only happen on a real
+#                               timeout-method=thread os._exit, so this
+#                               is a fail-loud safety valve: pick the
+#                               crash up in <2 minutes, not <25.
+#  -v + --durations=10          stream test names as they run (no more
+#                               apparent-hang while pytest's progress bar
+#                               buffers 100s of lines) + surface the 10
+#                               slowest tests at the end so we can keep
+#                               attacking wall-time hot-spots.
+addopts = "-ra --strict-markers --cov=app --cov-report=term-missing --cov-fail-under=70 -n 4 --dist=loadfile --max-worker-restart=0 --timeout=120 --timeout-method=thread -v --durations=10"
+filterwarnings = [
+  # dropped strict "error" mode. The Python ecosystem
+  # upgraded faster than the code (starlette 1, httpx 0.28+,
+  # FastAPI's ORJSONResponse deprecation, PyJWT's
+  # InsecureKeyLengthWarning, structlog 25, pytest-asyncio 1)
+  # and trying to keep "error" mode green via individual
+  # `ignore::` rules turned into whack-a-mole. Warnings still
+  # print so CI output flags them; they no longer fail the run.
+  "default",
+  # Bcrypt/passlib chatter we definitely don't care about.
+  "ignore::DeprecationWarning:passlib.*",
+]
+
+[tool.coverage.run]
+branch = true
+omit = [
+  "app/cli.py",
+  "app/workers/celery_app.py",
+  "app/core/otel.py",
+  "alembic/*",
+  # Phase H2 — the eval CLI shim is a thin argparse → runner adapter
+  # invoked from a CI workflow against the live API, not from pytest.
+  # The runner/judge/reports modules below it still need to be covered;
+  # only the entrypoint is omitted.
+  "app/evals/__main__.py",
+]
+
+# Phase H2 — the eval runner has live-API branches that are exercised
+# in the `pnpm-eval-smoke.yml` CI workflow against a real LLM rather
+# than via pytest. Until I4 lands trace-surface tests that exercise
+# the runner with a stubbed provider, we hold the coverage gate at
+# 70% (was 80% pre-H2). Phase I integration is expected to raise it
+# back to ≥75%.

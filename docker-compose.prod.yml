@@ -1,0 +1,327 @@
+name: lumora-prod
+
+x-api-env: &api-env
+  # ENV is overridable so an operator can stage a deploy before the LLM key
+  # is in .env.production (the H6 prod guard rejects LLM_PROVIDER=noop in
+  # production). Defaults to production so a complete .env.production
+  # behaves like before.
+  ENV: ${ENV:-production}
+  LOG_LEVEL: ${LOG_LEVEL:-INFO}
+  TZ: ${TZ:-UTC}
+  SECRET_KEY: ${SECRET_KEY}
+  JWT_SECRET: ${JWT_SECRET}
+  ACCESS_TOKEN_TTL_SECONDS: ${ACCESS_TOKEN_TTL_SECONDS:-900}
+  REFRESH_TOKEN_TTL_SECONDS: ${REFRESH_TOKEN_TTL_SECONDS:-1209600}
+  # pydantic-settings parses list[str] env vars as JSON before our @field_validator
+  # runs, so this must be a JSON array — not the plain URL it used to be.
+  CORS_ORIGINS: '["https://${APP_DOMAIN}"]'
+  WEB_BASE_URL: ${WEB_BASE_URL:-https://${APP_DOMAIN}}
+  API_BASE_URL: ${API_BASE_URL:-https://${APP_DOMAIN}}
+  DATABASE_URL: ${DATABASE_URL}
+  DATABASE_URL_SYNC: ${DATABASE_URL_SYNC}
+  REDIS_URL: ${REDIS_URL}
+  CELERY_BROKER_URL: ${CELERY_BROKER_URL}
+  CELERY_RESULT_BACKEND: ${CELERY_RESULT_BACKEND}
+  S3_ENDPOINT_URL: ${S3_ENDPOINT_URL}
+  S3_PUBLIC_BASE_URL: https://${APP_DOMAIN}/assets
+  S3_REGION: ${S3_REGION}
+  S3_BUCKET: ${S3_BUCKET}
+  S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+  S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+  S3_FORCE_PATH_STYLE: ${S3_FORCE_PATH_STYLE:-true}
+  SMTP_HOST: ${SMTP_HOST}
+  SMTP_PORT: ${SMTP_PORT}
+  SMTP_USERNAME: ${SMTP_USERNAME}
+  SMTP_PASSWORD: ${SMTP_PASSWORD}
+  SMTP_FROM: ${SMTP_FROM}
+  SMTP_TLS: "true"
+  # Master switch for outbound transactional email. Defaults ON, but prod
+  # ships WITHOUT a real SMTP host — set EMAIL_ENABLED=false in
+  # .env.production until a provider is configured, otherwise every
+  # verify-email/reset send raises socket.gaierror and burns all 5 Celery
+  # retries (7 tracebacks/registration, see two-role-rebuild/BACKLOG.md).
+  # Same pass-through lesson as FEATURE_BYOK_ENABLED below.
+  EMAIL_ENABLED: ${EMAIL_ENABLED:-true}
+  SENTRY_DSN: ${SENTRY_DSN:-}
+  PROMETHEUS_ENABLED: "true"
+  # Embedding + LLM pass-through. Both default to noop so the stack
+  # boots without paid credentials in dev. In production ENV the
+  # prod-boot guard (apps/backend/app/core/prod_guards.py) refuses both
+  # LLM_PROVIDER=noop and EMBEDDING_PROVIDER=noop. Without the embedding
+  # guard, RAG would silently degrade to hash-derived pseudo-random unit
+  # vectors (apps/backend/app/services/embeddings.py NoopEmbeddingProvider)
+  # — cosine similarity stays well-defined, but rankings become arbitrary
+  # noise with no error in the logs. The guard turns that into a loud
+  # boot-time refusal instead.
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-noop}
+  EMBEDDING_MODEL_LOCAL: ${EMBEDDING_MODEL_LOCAL:-sentence-transformers/all-MiniLM-L6-v2}
+  EMBEDDING_MODEL_OPENAI: ${EMBEDDING_MODEL_OPENAI:-text-embedding-3-small}
+  # Embedding-specific OpenAI-compat endpoint overrides. Let the embedding
+  # provider hit a different host than the LLM (e.g. Cloudflare Workers AI
+  # for embeddings while Groq drives the chat LLM). Empty defaults mean
+  # the existing shared OPENAI_API_KEY / OPENAI_API_BASE fall through.
+  EMBEDDING_OPENAI_API_BASE: ${EMBEDDING_OPENAI_API_BASE:-}
+  EMBEDDING_OPENAI_API_KEY: ${EMBEDDING_OPENAI_API_KEY:-}
+  LLM_PROVIDER: ${LLM_PROVIDER:-noop}
+  LLM_MODEL: ${LLM_MODEL:-}
+  LLM_FALLBACK_MODELS: ${LLM_FALLBACK_MODELS:-}
+  # Quizzes and critic scorecards on a smaller model (its own Groq rate budget).
+  LLM_LIGHT_MODEL: ${LLM_LIGHT_MODEL:-}
+  # Includes reasoning tokens on Groq gpt-oss; 1024 cut off lesson JSON.
+  LLM_MAX_TOKENS: ${LLM_MAX_TOKENS:-4096}
+  LLM_REASONING_EFFORT: ${LLM_REASONING_EFFORT:-low}
+  LLM_HEALTH_PROBE_TTL_S: ${LLM_HEALTH_PROBE_TTL_S:-900}
+  # Per attempt; sync calls also get enough time for a full LLM_MAX_TOKENS answer.
+  LLM_PROVIDER_TIMEOUT_S: ${LLM_PROVIDER_TIMEOUT_S:-60}
+  LLM_MAX_RETRIES: ${LLM_MAX_RETRIES:-2}
+  OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+  OPENAI_API_BASE: ${OPENAI_API_BASE:-https://api.openai.com/v1}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+  ANTHROPIC_API_BASE: ${ANTHROPIC_API_BASE:-}
+  # L41 — Mistral La Plateforme (OpenAI-compatible). Free-tier-only
+  # by default; operators tune via `.env.production`. The base URL
+  # defaults to the public la-plateforme endpoint; override for a
+  # private deployment.
+  MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
+  MISTRAL_API_BASE: ${MISTRAL_API_BASE:-https://api.mistral.ai/v1}
+  MISTRAL_MODEL: ${MISTRAL_MODEL:-mistral-small-latest}
+  # Open Badges 3.0 issuer + key. ISSUER_URL must dereference; the prod-boot
+  # guard rejects localhost defaults in production. SIGNING_KEY is an
+  # Ed25519 PEM — when empty the app derives one from SECRET_KEY in
+  # non-production envs but the prod guard refuses derivation.
+  BADGES_ISSUER_URL: ${BADGES_ISSUER_URL:-https://${APP_DOMAIN}}
+  BADGES_SIGNING_KEY: ${BADGES_SIGNING_KEY:-}
+  NOTION_TOKEN: ${NOTION_TOKEN:-}
+  HIBP_ENABLED: ${HIBP_ENABLED:-false}
+  RATE_LIMIT_ANON_PER_MINUTE: ${RATE_LIMIT_ANON_PER_MINUTE:-60}
+  RATE_LIMIT_AUTH_PER_MINUTE: ${RATE_LIMIT_AUTH_PER_MINUTE:-10}
+  RATE_LIMIT_USER_PER_MINUTE: ${RATE_LIMIT_USER_PER_MINUTE:-240}
+  # L21a/b — streaming tutor feature flag. OFF by default so a deploy
+  # lands inert; the operator flips via `flip-flag.yml`. Default
+  # `false` mirrors `Settings.feature_tutor_streaming`.
+  FEATURE_TUTOR_STREAMING: ${FEATURE_TUTOR_STREAMING:-false}
+  # BYOK (S5) — flag + versioned KEK map. Ships inert (flag false); the
+  # operator flips via .env.production ONLY after setting BYOK_MASTER_KEYS
+  # to a real {"1":"<base64 32-byte key>"} map — production refuses an
+  # empty/derived KEK at boot once credentials exist (PR-19 guard).
+  FEATURE_BYOK_ENABLED: ${FEATURE_BYOK_ENABLED:-false}
+  BYOK_MASTER_KEYS: ${BYOK_MASTER_KEYS:-{}}
+  BYOK_MASTER_KEY_VERSION: ${BYOK_MASTER_KEY_VERSION:-1}
+  BYOK_ALLOW_DERIVED_KEK: ${BYOK_ALLOW_DERIVED_KEK:-false}
+  # S2 sharing axis (R-S8' step-4): OFF until the operator flips it.
+  # Same pass-through lesson as FEATURE_BYOK_ENABLED above (S2 Gate-C).
+  FEATURE_PRIVATE_PUBLISH_ENABLED: ${FEATURE_PRIVATE_PUBLISH_ENABLED:-false}
+  # S4 clone/remix master gate (ADR-0028): OFF until migrations 0048/0049 are
+  # fleet-confirmed + the authorizer image is rolled. Same pass-through lesson.
+  CLONE_ENABLED: ${CLONE_ENABLED:-false}
+  # L33 — tutor cost-cap + concurrency knobs. Defaults match
+  # Settings; operators tune via .env.production without a code
+  # change. All microcent integers (USD * 1e6).
+  TUTOR_ESTIMATE_MICROCENTS: ${TUTOR_ESTIMATE_MICROCENTS:-5000}
+  TUTOR_CAP_USER_MICROCENTS: ${TUTOR_CAP_USER_MICROCENTS:-500000}
+  TUTOR_CAP_IP_MICROCENTS: ${TUTOR_CAP_IP_MICROCENTS:-2000000}
+  TUTOR_CAP_GLOBAL_MICROCENTS: ${TUTOR_CAP_GLOBAL_MICROCENTS:-20000000}
+  TUTOR_MAX_CONCURRENT: ${TUTOR_MAX_CONCURRENT:-3}
+  # L21-Sec deploy cutoff for the email-verify grandfather backstop.
+  L21SEC_DEPLOY_TIMESTAMP: ${L21SEC_DEPLOY_TIMESTAMP:-2026-05-27T00:00:00Z}
+
+services:
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      APP_DOMAIN: ${APP_DOMAIN}
+    volumes:
+      - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+      - web
+
+  db:
+    # pgvector pre-installed — required by Phase E0. See the dev
+    # compose comment for the choice of tag.
+    image: pgvector/pgvector:pg17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    # ${REDIS_MAXMEMORY:-0} = unlimited by default (matches stock redis-server
+    # behaviour); set REDIS_MAXMEMORY=64mb on t4g.small / 2 GB boxes to keep
+    # Redis from starving Postgres + Celery under burst load.
+    # Policy is `noeviction`: this same Redis backs CELERY_BROKER_URL and
+    # CELERY_RESULT_BACKEND, so an LRU-style policy could silently evict
+    # queued tasks under pressure. `noeviction` instead causes writes to
+    # fail loudly when full, surfacing as task-enqueue errors operators
+    # can act on (instead of jobs vanishing without a trace).
+    command:
+      - "redis-server"
+      - "--appendonly"
+      - "yes"
+      - "--maxmemory"
+      - "${REDIS_MAXMEMORY:-0}"
+      - "--maxmemory-policy"
+      - "noeviction"
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+
+  s3:
+    # Community fork of MinIO (the minio/minio images are gone from Docker Hub);
+    # drop-in: same env vars, command and /data format. See docker-compose.yml.
+    image: pgsty/minio:RELEASE.2026-08-04T00-00-00Z
+    restart: unless-stopped
+    command: ["server", "/data"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    volumes:
+      - s3-data:/data
+
+  api:
+    image: ghcr.io/lumen-app/lumen-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: *api-env
+    # QA-iter2: persist the eval-report filesystem across image
+    # rebuilds. The eval-baseline workflow writes JSONL reports +
+    # PROMOTED.json into /app/evals/reports/ inside the container;
+    # without a named volume every deploy throws them away (the
+    # image's /app is the build's snapshot, which only carries the
+    # .gitkeep). Caught during the iter-2 walk — /eval/public was
+    # rolling back to honest-empty after every push even though the
+    # operator had promoted a real run.
+    volumes:
+      - eval-reports:/app/evals/reports
+    depends_on:
+      db: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      s3: { condition: service_started }
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/api/v1/health/ready', timeout=2).status==200 else 1)"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  worker:
+    image: ghcr.io/lumen-app/lumen-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: *api-env
+    # Worker shares the same eval-reports volume so an admin-
+    # triggered eval run from the API has a place to land that
+    # survives both api + worker container churn.
+    volumes:
+      - eval-reports:/app/evals/reports
+    depends_on:
+      api: { condition: service_started }
+    # ${CELERY_CONCURRENCY:-4} defaults to 4 (what the original deploy ran);
+    # set CELERY_CONCURRENCY=1 on t4g.small / 2 GB boxes to keep the worker
+    # pool from blowing past available RAM under indexing bursts.
+    command:
+      - "celery"
+      - "-A"
+      - "app.workers.celery_app.celery"
+      - "worker"
+      - "--loglevel=INFO"
+      - "--concurrency=${CELERY_CONCURRENCY:-4}"
+    # The api image's Dockerfile HEALTHCHECK probes :8000/health/live —
+    # a celery container runs no HTTP server, so worker + beat sat
+    # permanently "(unhealthy)" while processing jobs fine (observed on
+    # prod 2026-06-06/07). A lying healthcheck is worse than none: a
+    # REAL worker failure would look identical. Override with a celery
+    # ping scoped to this node; 60s interval keeps the per-probe python
+    # fork negligible on the t4g.small.
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "celery -A app.workers.celery_app.celery inspect ping -d celery@$$(hostname) --timeout 10 | grep -q pong",
+        ]
+      interval: 60s
+      timeout: 15s
+      retries: 3
+      start_period: 30s
+
+  beat:
+    image: ghcr.io/lumen-app/lumen-api:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment: *api-env
+    depends_on:
+      api: { condition: service_started }
+    command: ["celery", "-A", "app.workers.celery_app.celery", "beat", "--loglevel=INFO"]
+    # Beat exposes nothing pingable (it's a scheduler, not a worker —
+    # `celery inspect` never answers from beat). Disable the inherited
+    # HTTP probe: an honest "no healthcheck" beats a permanently red
+    # one. Beat liveness is observable via the sweep tasks it enqueues
+    # (tutor.sweep_dead_turns every 10s in the worker logs).
+    healthcheck:
+      disable: true
+
+  web:
+    image: ghcr.io/lumen-app/lumen-web:${IMAGE_TAG:-latest}
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      NEXT_PUBLIC_API_BASE_URL: https://${APP_DOMAIN}
+      NEXT_PUBLIC_WS_BASE_URL: wss://${APP_DOMAIN}
+      API_INTERNAL_BASE_URL: http://api:8000
+      PORT: "3000"
+
+  backup:
+    image: postgres:17-alpine
+    profiles: ["backup"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - ./backups:/backups
+    depends_on:
+      db: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -e
+        ts=$$(date -u +%Y-%m-%dT%H-%M-%SZ)
+        pg_dump -h db -U ${POSTGRES_USER} -d ${POSTGRES_DB} | gzip > /backups/lumora-$$ts.sql.gz
+        echo "backup written: /backups/lumora-$$ts.sql.gz"
+
+  prom:
+    image: prom/prometheus:v3.0.1
+    profiles: ["metrics"]
+    restart: unless-stopped
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prom-data:/prometheus
+
+volumes:
+  db-data:
+  redis-data:
+  s3-data:
+  caddy-data:
+  caddy-config:
+  prom-data:
+  # QA-iter2: persists eval-baseline JSONL reports + PROMOTED.json
+  # so the /eval/public surface doesn't roll back to honest-empty on
+  # every image rebuild. Wired into api + worker.
+  eval-reports:
+
+networks:
+  default:
+    name: lumora-prod
